@@ -373,8 +373,13 @@ pub(crate) fn wiki_to_md(wiki: &str) -> String {
         // block below). `md_to_wiki` keeps a blank line, so an unconditional
         // one would come back as content and earn another blank line on the
         // next pass — the round trip has to be a fixed point, not a growth.
+        //
+        // An opener without a `{panel}` before the end of its scope stays
+        // without a close: inventing one here would pair with the enclosing
+        // panel's opener on the way back and shift every later close.
         if let Some(attrs) = parse_panel_open(trimmed) {
             let (_close, block, next) = collect_block(&lines, i + 1, "{panel}");
+            let closed = next > i + 1 + block.len();
             if out.last().is_some_and(|l| !l.trim().is_empty()) {
                 out.push(String::new());
             }
@@ -382,8 +387,10 @@ pub(crate) fn wiki_to_md(wiki: &str) -> String {
             out.push(String::new());
             let inner = wiki_to_md(&block.join("\n"));
             out.extend(inner.split('\n').map(|s| s.to_string()));
-            out.push(String::new());
-            out.push(PANEL_CLOSE.to_string());
+            if closed {
+                out.push(String::new());
+                out.push(PANEL_CLOSE.to_string());
+            }
             i = next;
             continue;
         }
@@ -589,6 +596,9 @@ pub(crate) fn md_to_wiki(md: &str) -> String {
         };
         if let Some((title, attrs, body_start)) = panel_open {
             let (block, next) = collect_until(&lines, body_start, |l| l.trim() == PANEL_CLOSE);
+            // No `<!-- /panel -->` before the end: the wiki had no close
+            // either (see `wiki_to_md`), so none is written back.
+            let closed = next > body_start + block.len();
             let mut wiki_attrs: Vec<(String, String)> = Vec::new();
             if let Some(t) = title {
                 wiki_attrs.push(("title".to_string(), t));
@@ -602,7 +612,9 @@ pub(crate) fn md_to_wiki(md: &str) -> String {
             let body = strip_blank_edges(&block);
             let inner = md_to_wiki(&body.join("\n"));
             out.extend(inner.split('\n').map(|s| s.to_string()));
-            out.push("{panel}".to_string());
+            if closed {
+                out.push("{panel}".to_string());
+            }
             i = next;
             continue;
         }
@@ -3190,6 +3202,30 @@ a title-less panel whose sole attribute makes its opener marker long enough
         let wiki =
             "{panel:title=DOR}\n||Criterion||Status||\n|{color:#172b4d}done{color}|(/)|\n{panel}";
         assert!(roundtrip_diff(wiki).is_none(), "{:?}", roundtrip_diff(wiki));
+    }
+
+    #[test]
+    fn unclosed_panel_inside_panel_roundtrips() {
+        // A second opener right after the first, then the closes, a table and
+        // a trailing stray opener — what a botched edit leaves behind. Jira
+        // stores it as is, so reading it must not invent a close the source
+        // does not have: with one, the closes no longer pair up on the way
+        // back and the table comes back as a panel close.
+        let wiki = "{panel:title=Est|titleBGColor=#eee}\n\
+                    {panel:title=Est|titleBGColor=#eee|bgColor=#fff}\n\
+                    {panel}\n\
+                    {panel}\n\
+                    ||Date||Value||\n\
+                    |2020-01-01|1|\n\
+                    {panel}\n\
+                     {panel}";
+        assert!(roundtrip_diff(wiki).is_none(), "{:?}", roundtrip_diff(wiki));
+    }
+
+    #[test]
+    fn unclosed_panel_at_end_stays_unclosed() {
+        let wiki = "{panel:title=A}\nbody a";
+        assert_eq!(md_to_wiki(&wiki_to_md(wiki)), wiki);
     }
 
     #[test]
