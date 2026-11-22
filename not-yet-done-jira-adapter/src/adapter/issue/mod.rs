@@ -119,6 +119,8 @@ pub(super) fn issue_actions() -> Vec<NodeAction> {
                          (blank: keep, '-': clear)",
                     )
                     .optional(),
+                    FormFieldSpec::text("epic", "Epic key (blank: keep, '-': take out of the epic)")
+                        .optional(),
                 ],
             },
         ),
@@ -273,13 +275,20 @@ fn build_metadata_from_detail(detail: &JiraIssueDetail) -> Metadata {
                 editable: false,
                 allowed_values: None,
             },
+            MetadataField {
+                key: "epic".into(),
+                value: detail.epic.clone(),
+                display_label: "Epic".into(),
+                editable: false,
+                allowed_values: None,
+            },
         ],
     }
 }
 
 /// The **list-row** metadata projection — must mirror the field keys
 /// `JiraRoot::list_issues` emits (`key, type, status, priority, assignee,
-/// creator, labels, fix_versions, story_points, updated`), so the post-edit row patch
+/// creator, labels, fix_versions, story_points, epic, updated`), so the post-edit row patch
 /// refreshes the same columns the list rendered. `labels` matters most here:
 /// it is the one list column the buffer can *change*, so without it the row
 /// would keep the pre-edit labels until a full reload. `attachments` is
@@ -304,6 +313,7 @@ fn build_row_metadata_from_detail(detail: &JiraIssueDetail) -> Metadata {
             f("labels", detail.labels.join(", "), "Labels"),
             f("fix_versions", detail.fix_versions.clone(), "Fix Versions"),
             f("story_points", detail.story_points.clone(), "Story Points"),
+            f("epic", detail.epic.clone(), "Epic"),
             f("updated", detail.updated.clone(), "Updated"),
         ],
     }
@@ -1244,6 +1254,7 @@ mod tests {
             labels: Vec::new(),
             fix_versions: "1.2.0, 1.3.0".into(),
             story_points: "8".into(),
+            epic: String::new(),
             updated: "2025-01-01T00:00:00.000+0000".into(),
         }
     }
@@ -1290,7 +1301,7 @@ mod tests {
     /// row, merging by key. For that to refresh the right columns, the row
     /// projection's keys must mirror what `JiraRoot::list_issues` emits
     /// (`key, type, status, priority, assignee, creator, labels, fix_versions,
-    /// story_points, updated`) and carry the fresh detail values. `attachments` is
+    /// story_points, epic, updated`) and carry the fresh detail values. `attachments` is
     /// deliberately absent — the detail fetch has no count — so the patch keeps
     /// the row's last-known value there.
     #[test]
@@ -1316,6 +1327,7 @@ mod tests {
                 "labels",
                 "fix_versions",
                 "story_points",
+                "epic",
                 "updated"
             ]
         );

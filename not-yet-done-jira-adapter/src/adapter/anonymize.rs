@@ -48,7 +48,9 @@ impl Anonymizer for JiraAnonymizer {
         match key {
             // Issue keys (the issue's own key, and the parent-issue key carried
             // on comments/attachments) — format-preserving.
-            "key" | "issue" => pseudo_issue_key(value),
+            // The epic (Epic Link) is an issue key too, but mostly empty.
+            "epic" if value.is_empty() => String::new(),
+            "key" | "issue" | "epic" => pseudo_issue_key(value),
             // People.
             "assignee" | "creator" | "reporter" | "author" | "display_name" => pseudo_person(value),
             "username" | "assignee_key" => pseudo_username(value),

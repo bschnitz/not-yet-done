@@ -672,6 +672,13 @@ fn issue_summary(
             allowed_values: None,
         },
         MetadataField {
+            key: "epic".into(),
+            value: t.epic,
+            display_label: "Epic".into(),
+            editable: false,
+            allowed_values: None,
+        },
+        MetadataField {
             key: "updated".into(),
             value: t.updated,
             display_label: "Updated".into(),
@@ -985,6 +992,7 @@ mod bookmark_marker_tests {
             labels: "backend, urgent".into(),
             fix_versions: "1.2.0".into(),
             story_points: "5".into(),
+            epic: String::new(),
             issue_type: "Bug".into(),
             updated: "2026-06-30".into(),
             created: "2026-06-01".into(),

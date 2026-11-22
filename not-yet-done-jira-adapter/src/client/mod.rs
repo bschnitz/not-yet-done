@@ -138,6 +138,8 @@ pub struct JiraClient {
     /// spares the catalogue call entirely — the escape hatch for an
     /// instance whose field is named in a way no heuristic will guess.
     story_points_override: Option<CustomField>,
+    /// Epic Link custom field, resolved like `story_points`.
+    epic_link: tokio::sync::OnceCell<Option<CustomField>>,
     /// Set when the server rejects this client's session; read by the auth
     /// bridge, which then throws the client away and logs in again.
     rejection: http_log::AuthRejection,
@@ -244,6 +246,7 @@ impl JiraClient {
             myself: tokio::sync::OnceCell::new(),
             story_points: tokio::sync::OnceCell::new(),
             story_points_override: None,
+            epic_link: tokio::sync::OnceCell::new(),
             rejection: http_log::AuthRejection::new(),
             retry: RetryConfig::default(),
         })

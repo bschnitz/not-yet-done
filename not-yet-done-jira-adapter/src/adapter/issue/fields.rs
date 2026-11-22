@@ -1,5 +1,5 @@
 //! `set_fields` action — write the header fields of an issue (summary,
-//! labels, assignee, story points, fix versions) on their own.
+//! labels, assignee, story points, fix versions, epic) on their own.
 //!
 //! The editor actions (`edit_full`, `from_markdown`) can set these too, but
 //! only as part of a round-trip that rewrites the description along with
@@ -12,7 +12,7 @@
 //! absence cannot express is *emptying* a field, so a lone `-` says that:
 //! `labels=-` removes every label, `assignee=-` unassigns the issue,
 //! `story_points=-` takes the estimate off, `fix_versions=-` takes the
-//! issue out of every release.
+//! issue out of every release, `epic=-` takes it out of its epic.
 
 use std::collections::HashMap;
 
@@ -117,16 +117,19 @@ impl JiraIssueNode {
 
         let points = given_points(values, "story_points")?;
         let fix_versions = given_fix_versions(values);
+        // `Some(None)`: take the issue out of its epic.
+        let epic = given(values, "epic").map(|e| (e != CLEAR).then_some(e));
 
         if summary.is_none()
             && labels.is_none()
             && assignee.is_none()
             && points.is_none()
             && fix_versions.is_none()
+            && epic.is_none()
         {
             return Err(other_err(
                 "nothing to set — pass at least one of summary, labels, assignee, \
-                 story_points, fix_versions"
+                 story_points, fix_versions, epic"
                     .to_string(),
             ));
         }
@@ -170,6 +173,13 @@ impl JiraIssueNode {
                 .map_err(other_err)?;
         }
 
+        if let Some(e) = &epic {
+            self.client
+                .set_epic_link(&self.key, e.as_deref())
+                .await
+                .map_err(other_err)?;
+        }
+
         let mut wrote: Vec<String> = Vec::new();
         if let Some(s) = &summary {
             wrote.push(format!("summary={s}"));
@@ -200,6 +210,12 @@ impl JiraIssueNode {
                 "fix versions cleared".to_string()
             } else {
                 format!("fix_versions={}", vs.join(","))
+            });
+        }
+        if let Some(e) = &epic {
+            wrote.push(match e {
+                None => "epic cleared".to_string(),
+                Some(k) => format!("epic={k}"),
             });
         }
 

@@ -2,7 +2,7 @@
 
 use serde::Deserialize;
 
-use super::fields::number_cell;
+use super::fields::{number_cell, text_cell};
 use super::{Assignee, JiraClient, NameField, normalize_eol};
 
 /// Join the names of a `fixVersions`-shaped array. Jira allows several
@@ -58,6 +58,9 @@ pub struct JiraTicket {
     /// the column is declared unconditionally, so a Jira without the field
     /// shows it blank rather than failing the listing.
     pub story_points: String,
+    /// Key of the epic the issue belongs to (Epic Link). Empty when it
+    /// belongs to none or the instance has no Epic Link field.
+    pub epic: String,
     pub issue_type: String,
     pub updated: String,
     pub created: String,
@@ -94,6 +97,8 @@ pub struct JiraIssueDetail {
     /// Story-points estimate, rendered for display (see
     /// [`JiraTicket::story_points`]).
     pub story_points: String,
+    /// Key of the epic (see [`JiraTicket::epic`]).
+    pub epic: String,
     pub updated: String,
 }
 
@@ -142,8 +147,9 @@ struct IssueFields {
     created: Option<String>,
     #[serde(default)]
     attachment: Option<Vec<serde_json::Value>>,
-    /// Whatever else was requested — today the story-points custom field,
-    /// whose key (`customfield_10006`) is only known at runtime and so
+    /// Whatever else was requested — today the story-points and Epic Link
+    /// custom fields, whose keys (`customfield_10006`) are only known at
+    /// runtime and so
     /// cannot be a named member.
     #[serde(flatten)]
     custom: std::collections::HashMap<String, serde_json::Value>,
@@ -191,6 +197,7 @@ impl JiraClient {
         // its discovered id and read back out of the untyped remainder. An
         // instance without the field simply requests one field less.
         let story_points_id = self.story_points_field().await.map(|f| f.id.clone());
+        let epic_id = self.epic_link_field().await.map(|f| f.id.clone());
         let mut fields = vec![
             "summary",
             "status",
@@ -205,6 +212,9 @@ impl JiraClient {
             "attachment",
         ];
         if let Some(id) = &story_points_id {
+            fields.push(id.as_str());
+        }
+        if let Some(id) = &epic_id {
             fields.push(id.as_str());
         }
 
@@ -264,6 +274,10 @@ impl JiraClient {
                     .as_ref()
                     .map(|id| number_cell(issue.fields.custom.get(id)))
                     .unwrap_or_default(),
+                epic: epic_id
+                    .as_ref()
+                    .map(|id| text_cell(issue.fields.custom.get(id)))
+                    .unwrap_or_default(),
                 updated: issue.fields.updated.unwrap_or_default(),
                 created: issue.fields.created.unwrap_or_default(),
                 attachments_count: issue.fields.attachment.map(|v| v.len() as u64).unwrap_or(0),
@@ -293,11 +307,12 @@ impl JiraClient {
         // As in `search`, the story-points field is appended by its
         // discovered id; without it the request asks for one field less.
         let story_points_id = self.story_points_field().await.map(|f| f.id.clone());
+        let epic_id = self.epic_link_field().await.map(|f| f.id.clone());
         let mut field_list = String::from(
             "summary,description,status,priority,\
              issuetype,assignee,reporter,creator,labels,fixVersions,updated",
         );
-        if let Some(id) = &story_points_id {
+        for id in [&story_points_id, &epic_id].into_iter().flatten() {
             field_list.push(',');
             field_list.push_str(id);
         }
@@ -364,6 +379,10 @@ impl JiraClient {
             story_points: story_points_id
                 .as_ref()
                 .map(|id| number_cell(data.fields.custom.get(id)))
+                .unwrap_or_default(),
+            epic: epic_id
+                .as_ref()
+                .map(|id| text_cell(data.fields.custom.get(id)))
                 .unwrap_or_default(),
             updated: data.fields.updated.unwrap_or_default(),
         })

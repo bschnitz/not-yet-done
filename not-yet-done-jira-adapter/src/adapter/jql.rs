@@ -60,6 +60,7 @@ fn issue_row_columns() -> Vec<ColumnSchema> {
         ColumnSchema::new("labels", "Labels"),
         ColumnSchema::new("fix_versions", "Fix Versions"),
         ColumnSchema::new(STORY_POINTS, "Story Points").typed("number"),
+        ColumnSchema::new("epic", "Epic"),
         ColumnSchema::new("updated", "Updated").typed("datetime"),
         ColumnSchema::new("created", "Created").typed("datetime"),
         ColumnSchema::new("attachments", "Attachm.").typed("number"),

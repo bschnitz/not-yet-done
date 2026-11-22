@@ -8,6 +8,10 @@
 //! the JQL clause. We resolve it once per client and cache the answer —
 //! including a negative one, so an instance without the field pays a
 //! single call rather than one per listing.
+//!
+//! The Epic Link (Jira Software on Server / Data Center) is found the same
+//! way: a custom field of the type `gh-epic-link` whose value is the key of
+//! the epic.
 
 use serde::Deserialize;
 
@@ -37,6 +41,14 @@ const STORY_POINT_NAMES: &[&str] = &["story points", "story point estimate"];
 /// matched — a localised instance renames the field but keeps the type.
 /// `original-story-points` is excluded by the `!contains` guard below.
 const STORY_POINT_TYPE_MARKER: &str = "story-points";
+
+/// Custom-field type key of the Epic Link. The type is matched before the
+/// name because a localised instance renames the field ("Epic-Verknüpfung")
+/// but keeps the type.
+const EPIC_LINK_TYPE: &str = "com.pyxis.greenhopper.jira:gh-epic-link";
+
+/// Field name of the Epic Link where the catalogue carries no type.
+const EPIC_LINK_NAME: &str = "epic link";
 
 #[derive(Deserialize)]
 struct FieldEntry {
@@ -71,27 +83,33 @@ pub(super) fn custom_field_from_id(raw: &str) -> Option<CustomField> {
     })
 }
 
+/// The addressing pair of a catalogue entry.
+fn entry_to_field(e: &FieldEntry) -> Option<CustomField> {
+    match e.schema.as_ref().and_then(|s| s.custom_id) {
+        Some(id) => Some(CustomField {
+            id: e.id.clone(),
+            clause: format!("cf[{id}]"),
+        }),
+        // No `customId` in the catalogue — derive it from the id, which
+        // for a custom field always carries the number.
+        None => custom_field_from_id(&e.id),
+    }
+}
+
+/// The first entry whose name is `wanted`, ignoring case.
+fn named<'a>(fields: &'a [FieldEntry], wanted: &str) -> Option<&'a FieldEntry> {
+    fields.iter().find(|e| {
+        e.name
+            .as_deref()
+            .is_some_and(|n| n.trim().eq_ignore_ascii_case(wanted))
+    })
+}
+
 /// Pick the story-points field out of a field catalogue. Name match first
 /// (it is what a human configured the board with), field type second.
 fn pick_story_points(fields: &[FieldEntry]) -> Option<CustomField> {
-    let entry_to_field = |e: &FieldEntry| -> Option<CustomField> {
-        match e.schema.as_ref().and_then(|s| s.custom_id) {
-            Some(id) => Some(CustomField {
-                id: e.id.clone(),
-                clause: format!("cf[{id}]"),
-            }),
-            // No `customId` in the catalogue — derive it from the id, which
-            // for a custom field always carries the number.
-            None => custom_field_from_id(&e.id),
-        }
-    };
-
     for wanted in STORY_POINT_NAMES {
-        if let Some(e) = fields.iter().find(|e| {
-            e.name
-                .as_deref()
-                .is_some_and(|n| n.trim().eq_ignore_ascii_case(wanted))
-        }) {
+        if let Some(e) = named(fields, wanted) {
             return entry_to_field(e);
         }
     }
@@ -107,6 +125,31 @@ fn pick_story_points(fields: &[FieldEntry]) -> Option<CustomField> {
                 })
         })
         .and_then(entry_to_field)
+}
+
+/// Pick the Epic Link field out of a field catalogue: field type first,
+/// name second.
+fn pick_epic_link(fields: &[FieldEntry]) -> Option<CustomField> {
+    fields
+        .iter()
+        .find(|e| {
+            e.schema
+                .as_ref()
+                .and_then(|s| s.custom.as_deref())
+                .is_some_and(|c| c == EPIC_LINK_TYPE)
+        })
+        .or_else(|| named(fields, EPIC_LINK_NAME))
+        .and_then(entry_to_field)
+}
+
+/// Render a text custom-field value as a table cell; absent or `null` is
+/// the empty cell.
+pub(super) fn text_cell(value: Option<&serde_json::Value>) -> String {
+    match value {
+        None | Some(serde_json::Value::Null) => String::new(),
+        Some(serde_json::Value::String(s)) => s.clone(),
+        Some(other) => other.to_string(),
+    }
 }
 
 /// Render a numeric custom-field value as a table cell. An absent or `null`
@@ -141,21 +184,49 @@ impl JiraClient {
             return Some(configured);
         }
         self.story_points
-            .get_or_try_init(|| async {
-                let url = format!("{}/rest/api/2/field", self.base_url);
-                let resp = self.send("GET", &url, self.http.get(&url)).await?;
-                let resp = self.check_status("GET", &url, resp).await?;
-                let body_text = resp
-                    .text()
-                    .await
-                    .map_err(|e| format!("Failed to read response: {e}"))?;
-                let fields: Vec<FieldEntry> = serde_json::from_str(&body_text)
-                    .map_err(|e| format!("Failed to parse Jira field catalogue: {e}"))?;
-                Ok::<_, String>(pick_story_points(&fields))
-            })
+            .get_or_try_init(|| async { Ok::<_, String>(pick_story_points(&self.field_catalogue().await?)) })
             .await
             .ok()
             .and_then(|f| f.as_ref())
+    }
+
+    /// The instance's Epic Link field, or `None` when it has none. Cached
+    /// like [`Self::story_points_field`].
+    pub(super) async fn epic_link_field(&self) -> Option<&CustomField> {
+        self.epic_link
+            .get_or_try_init(|| async { Ok::<_, String>(pick_epic_link(&self.field_catalogue().await?)) })
+            .await
+            .ok()
+            .and_then(|f| f.as_ref())
+    }
+
+    /// The field catalogue (`/rest/api/2/field`), fetched fresh: each
+    /// field that needs it caches its own answer.
+    async fn field_catalogue(&self) -> Result<Vec<FieldEntry>, String> {
+        let url = format!("{}/rest/api/2/field", self.base_url);
+        let resp = self.send("GET", &url, self.http.get(&url)).await?;
+        let resp = self.check_status("GET", &url, resp).await?;
+        let body_text = resp
+            .text()
+            .await
+            .map_err(|e| format!("Failed to read response: {e}"))?;
+        serde_json::from_str(&body_text)
+            .map_err(|e| format!("Failed to parse Jira field catalogue: {e}"))
+    }
+
+    /// Put an issue into an epic (`Some(epic key)`) or take it out of its
+    /// epic (`None`).
+    pub async fn set_epic_link(&self, key: &str, epic: Option<&str>) -> Result<(), String> {
+        let field = self.epic_link_field().await.ok_or_else(|| {
+            "this Jira instance has no Epic Link field -- nothing written".to_string()
+        })?;
+        let value = match epic {
+            None => serde_json::Value::Null,
+            Some(e) => serde_json::json!(e),
+        };
+        let mut fields = serde_json::Map::new();
+        fields.insert(field.id.clone(), value);
+        self.update_fields(key, fields).await
     }
 
     /// JQL clause ordering by story points (`cf[10006]`), or `None` when the
@@ -299,6 +370,38 @@ mod tests {
         );
         assert!(custom_field_from_id("summary").is_none());
         assert!(custom_field_from_id("").is_none());
+    }
+
+    /// The Epic Link is found by its type even when the name is localised,
+    /// and by its name when the catalogue carries no type.
+    #[test]
+    fn epic_link_by_type_then_by_name() {
+        let fields = vec![
+            entry(
+                "customfield_10100",
+                "Epic Name",
+                "com.pyxis.greenhopper.jira:gh-epic-label",
+                Some(10100),
+            ),
+            entry("customfield_10101", "Epic-Verknuepfung", EPIC_LINK_TYPE, Some(10101)),
+        ];
+        assert_eq!(pick_epic_link(&fields).expect("found").id, "customfield_10101");
+
+        let untyped = vec![FieldEntry {
+            id: "customfield_10200".into(),
+            name: Some("Epic Link".into()),
+            schema: None,
+        }];
+        assert_eq!(pick_epic_link(&untyped).expect("found").clause, "cf[10200]");
+        assert!(pick_epic_link(&fields[..1]).is_none());
+    }
+
+    /// The Epic Link value is the epic's key as a plain string.
+    #[test]
+    fn text_cell_reads_the_key_and_blanks_null() {
+        assert_eq!(text_cell(Some(&serde_json::json!("PROJ-7"))), "PROJ-7");
+        assert_eq!(text_cell(Some(&serde_json::Value::Null)), "");
+        assert_eq!(text_cell(None), "");
     }
 
     /// Estimates are entered as whole numbers but come back as floats; the
