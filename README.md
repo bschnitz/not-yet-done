@@ -1408,7 +1408,7 @@ The binding is stored in the database next to the script's keybinding,
 keyed by the same script scope (`<tab>/<view-path>`), so it survives
 restarts and follows the script directory rather than a single view
 instance. The menu entry shows both bindings as a suffix, e.g.
-`ticket_overview.py [x] [reload]`. Deleting the script also drops its
+`html_preview.py [x] [reload]`. Deleting the script also drops its
 hook.
 
 **Only unattended modes may hook.** `background` and `commands` are
