@@ -5277,6 +5277,7 @@ mod restore_scope_tests {
             due: Set(None),
             recur: Set(None),
             series_id: Set(None),
+            done_at: Set(None),
             path: Set(None),
         };
         model.insert(db).await.expect("insert task").id
@@ -5301,6 +5302,7 @@ mod restore_scope_tests {
             due: Set(None),
             recur: Set(None),
             series_id: Set(None),
+            done_at: Set(None),
             path: Set(None),
         };
         model.insert(db).await.expect("insert child task").id

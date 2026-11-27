@@ -377,6 +377,7 @@ impl TrackingWithTaskRegistry {
         "due",
         "recur",
         "series_id",
+        "done_at",
         "path",
     ];
 }

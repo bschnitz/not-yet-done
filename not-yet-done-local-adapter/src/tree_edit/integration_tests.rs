@@ -103,6 +103,7 @@ async fn insert_task(
         due: Set(None),
         recur: Set(None),
         series_id: Set(None),
+        done_at: Set(None),
         path: Set(None),
     };
     model.insert(db).await.expect("insert failed")

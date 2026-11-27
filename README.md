@@ -1061,7 +1061,7 @@ String values are automatically resolved as natural-language dates:
 
 ### Available Fields
 
-**Task filters**: `id`, `description`, `status`, `deleted`, `deleted_at`, `priority`, `parent_id`, `path`, `created_at`, `updated_at`, `last_tracked_at`, `not_before`, `due`, `recur`, `series_id`
+**Task filters**: `id`, `description`, `status`, `deleted`, `deleted_at`, `priority`, `parent_id`, `path`, `created_at`, `updated_at`, `last_tracked_at`, `not_before`, `due`, `recur`, `series_id`, `done_at`
 
 **Tracking filters**: `id`, `task_id`, `predecessor_id`, `started_at`, `ended_at`, `deleted`, `created_at`
 

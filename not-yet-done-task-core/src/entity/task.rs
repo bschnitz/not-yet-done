@@ -41,6 +41,10 @@ pub struct Model {
     pub recur: Option<String>,
     /// Shared by every occurrence of a recurring task: the first one's id.
     pub series_id: Option<Uuid>,
+    /// When the task was last marked done. `None` while it is open or
+    /// cancelled, and for a task done before the column was there. Kept by
+    /// the repository wherever a status is written.
+    pub done_at: Option<DateTimeUtc>,
     /// Materialized path: `/<ancestor-short-id>/.../` for tree queries.
     /// Short ID = first 8 hex chars of UUID. Updated by the repository.
     #[sea_orm(column_type = "Text", nullable)]

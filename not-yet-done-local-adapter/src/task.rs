@@ -2943,6 +2943,7 @@ mod tests {
                     due: None,
                     recur: None,
                     series_id: None,
+                    done_at: None,
                     path: None,
                 },
                 tag_names: String::new(),

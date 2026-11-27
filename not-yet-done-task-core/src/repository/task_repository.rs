@@ -80,6 +80,21 @@ fn is_open(status: &TaskStatus) -> bool {
     matches!(status, TaskStatus::Todo | TaskStatus::InProgress)
 }
 
+/// When a task whose status goes from `before` to `after` was done: `now`
+/// on the way to done, nothing on the way out of it, and `was` otherwise.
+fn done_at(
+    before: &TaskStatus,
+    after: &TaskStatus,
+    was: Option<chrono::DateTime<chrono::Utc>>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Option<chrono::DateTime<chrono::Utc>> {
+    match (before == &TaskStatus::Done, after == &TaskStatus::Done) {
+        (false, true) => Some(now),
+        (true, false) => None,
+        _ => was,
+    }
+}
+
 /// Path of a new task: parent's path + own short id.
 async fn child_path(
     db: &DatabaseConnection,
@@ -225,6 +240,9 @@ impl TaskRepository for TaskRepositoryImpl {
             ..ActiveModel::new()
         };
         if let Some(s) = status {
+            if s == TaskStatus::Done {
+                model.done_at = Set(Some(chrono::Utc::now()));
+            }
             model.status = Set(s);
         }
         if let Some(p) = priority {
@@ -416,7 +434,9 @@ impl TaskRepository for TaskRepositoryImpl {
         if let Some(d) = description {
             model.description = Set(d);
         }
+        let now = chrono::Utc::now();
         if let Some(s) = status {
+            model.done_at = Set(done_at(&before.status, &s, before.done_at, now));
             model.status = Set(s);
         }
         if let Some(p) = priority {
@@ -428,7 +448,7 @@ impl TaskRepository for TaskRepositoryImpl {
         if let Some(del) = deleted {
             model.deleted = Set(del);
         }
-        model.updated_at = Set(chrono::Utc::now());
+        model.updated_at = Set(now);
         let updated = model.update(db).await?;
         self.advance_series(db, &before, &updated).await?;
 
@@ -775,6 +795,9 @@ impl TaskRepository for TaskRepositoryImpl {
                         parent_id: Set(parent_id),
                         ..ActiveModel::new()
                     };
+                    if status == TaskStatus::Done {
+                        model.done_at = Set(Some(chrono::Utc::now()));
+                    }
                     model.status = Set(status);
                     model.priority = Set(priority);
                     // Path will be set by rebuild_all_paths at the end.
@@ -795,7 +818,9 @@ impl TaskRepository for TaskRepositoryImpl {
                     if let Some(d) = description {
                         model.description = Set(d);
                     }
+                    let now = chrono::Utc::now();
                     if let Some(s) = status {
+                        model.done_at = Set(done_at(&before.status, &s, before.done_at, now));
                         model.status = Set(s);
                     }
                     if let Some(p) = priority {
@@ -807,7 +832,7 @@ impl TaskRepository for TaskRepositoryImpl {
                     if let Some(del) = deleted {
                         model.deleted = Set(del);
                     }
-                    model.updated_at = Set(chrono::Utc::now());
+                    model.updated_at = Set(now);
                     let updated = model.update(db).await?;
                     self.advance_series(db, &before, &updated).await?;
                     results.push(updated);
@@ -882,7 +907,10 @@ impl TaskRepositoryImpl {
         let Some(rule) = closed.recur.as_deref().and_then(|r| r.parse::<Rule>().ok()) else {
             return Ok(());
         };
-        let window = rule.successor(closed.updated_at, closed.not_before, &chrono::Local);
+        // Cancelled, or done before `done_at` was kept: the last change is
+        // the nearest there is to when it closed.
+        let closed_at = closed.done_at.unwrap_or(closed.updated_at);
+        let window = rule.successor(closed_at, closed.not_before, &chrono::Local);
         // One instant for every stamp of the new subtree: `updated_at ==
         // created_at` is how a reopen recognises a copy nobody has touched,
         // and the shared `created_at` tells a copy from a child added later.
@@ -902,6 +930,7 @@ impl TaskRepositoryImpl {
             due: Set(window.due),
             recur: Set(closed.recur.clone()),
             series_id: Set(Some(closed.series_id.unwrap_or(closed.id))),
+            done_at: Set(None),
             path: Set(None),
         };
         let root = self.insert_copy(db, closed.id, successor).await?;
@@ -935,6 +964,7 @@ impl TaskRepositoryImpl {
                     Some(d) => at.map(|t| t + d),
                     None => at,
                 };
+                let done = status == TaskStatus::Done;
                 let copy = ActiveModel {
                     id: Set(Uuid::new_v4()),
                     description: Set(child.description.clone()),
@@ -951,6 +981,8 @@ impl TaskRepositoryImpl {
                     // A series of its own would get a second open task.
                     recur: Set(None),
                     series_id: Set(None),
+                    // A copy left done keeps when it was done.
+                    done_at: Set(child.done_at.filter(|_| done)),
                     path: Set(None),
                 };
                 let id = self.insert_copy(db, child.id, copy).await?;
