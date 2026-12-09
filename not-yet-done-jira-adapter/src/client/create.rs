@@ -21,6 +21,9 @@ pub struct CreateIssueFields {
     pub labels: Vec<String>,
     /// Empty → leave unassigned (let the server pick the default).
     pub assignee_key: String,
+    /// Epic Name custom field. Empty → not sent; Jira Server requires it
+    /// for an Epic.
+    pub epic_name: String,
 }
 
 #[derive(Deserialize)]
@@ -72,6 +75,16 @@ impl JiraClient {
             fields.insert(
                 "assignee".into(),
                 serde_json::json!({ "name": input.assignee_key }),
+            );
+        }
+
+        if !input.epic_name.is_empty() {
+            let field = self.epic_name_field().await.ok_or_else(|| {
+                "this Jira instance has no Epic Name field -- nothing created".to_string()
+            })?;
+            fields.insert(
+                field.id.clone(),
+                serde_json::Value::String(input.epic_name.clone()),
             );
         }
 

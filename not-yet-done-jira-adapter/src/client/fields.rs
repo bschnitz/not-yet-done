@@ -11,7 +11,8 @@
 //!
 //! The Epic Link (Jira Software on Server / Data Center) is found the same
 //! way: a custom field of the type `gh-epic-link` whose value is the key of
-//! the epic.
+//! the epic. So is the Epic Name (type `gh-epic-label`), which Jira Server
+//! requires when an Epic is created.
 
 use serde::Deserialize;
 
@@ -49,6 +50,13 @@ const EPIC_LINK_TYPE: &str = "com.pyxis.greenhopper.jira:gh-epic-link";
 
 /// Field name of the Epic Link where the catalogue carries no type.
 const EPIC_LINK_NAME: &str = "epic link";
+
+/// Custom-field type key of the Epic Name, matched before the name like
+/// [`EPIC_LINK_TYPE`].
+const EPIC_NAME_TYPE: &str = "com.pyxis.greenhopper.jira:gh-epic-label";
+
+/// Field name of the Epic Name where the catalogue carries no type.
+const EPIC_NAME_NAME: &str = "epic name";
 
 #[derive(Deserialize)]
 struct FieldEntry {
@@ -127,19 +135,29 @@ fn pick_story_points(fields: &[FieldEntry]) -> Option<CustomField> {
         .and_then(entry_to_field)
 }
 
-/// Pick the Epic Link field out of a field catalogue: field type first,
-/// name second.
-fn pick_epic_link(fields: &[FieldEntry]) -> Option<CustomField> {
+/// Pick a custom field out of a field catalogue: field type first, name
+/// second.
+fn pick_by_type(fields: &[FieldEntry], type_key: &str, name: &str) -> Option<CustomField> {
     fields
         .iter()
         .find(|e| {
             e.schema
                 .as_ref()
                 .and_then(|s| s.custom.as_deref())
-                .is_some_and(|c| c == EPIC_LINK_TYPE)
+                .is_some_and(|c| c == type_key)
         })
-        .or_else(|| named(fields, EPIC_LINK_NAME))
+        .or_else(|| named(fields, name))
         .and_then(entry_to_field)
+}
+
+/// Pick the Epic Link field out of a field catalogue.
+fn pick_epic_link(fields: &[FieldEntry]) -> Option<CustomField> {
+    pick_by_type(fields, EPIC_LINK_TYPE, EPIC_LINK_NAME)
+}
+
+/// Pick the Epic Name field out of a field catalogue.
+fn pick_epic_name(fields: &[FieldEntry]) -> Option<CustomField> {
+    pick_by_type(fields, EPIC_NAME_TYPE, EPIC_NAME_NAME)
 }
 
 /// Render a text custom-field value as a table cell; absent or `null` is
@@ -195,6 +213,18 @@ impl JiraClient {
     pub(super) async fn epic_link_field(&self) -> Option<&CustomField> {
         self.epic_link
             .get_or_try_init(|| async { Ok::<_, String>(pick_epic_link(&self.field_catalogue().await?)) })
+            .await
+            .ok()
+            .and_then(|f| f.as_ref())
+    }
+
+    /// The instance's Epic Name field, or `None` when it has none. Cached
+    /// like [`Self::story_points_field`].
+    pub(super) async fn epic_name_field(&self) -> Option<&CustomField> {
+        self.epic_name
+            .get_or_try_init(|| async {
+                Ok::<_, String>(pick_epic_name(&self.field_catalogue().await?))
+            })
             .await
             .ok()
             .and_then(|f| f.as_ref())
@@ -380,7 +410,7 @@ mod tests {
             entry(
                 "customfield_10100",
                 "Epic Name",
-                "com.pyxis.greenhopper.jira:gh-epic-label",
+                EPIC_NAME_TYPE,
                 Some(10100),
             ),
             entry("customfield_10101", "Epic-Verknuepfung", EPIC_LINK_TYPE, Some(10101)),
@@ -394,6 +424,28 @@ mod tests {
         }];
         assert_eq!(pick_epic_link(&untyped).expect("found").clause, "cf[10200]");
         assert!(pick_epic_link(&fields[..1]).is_none());
+    }
+
+    /// The Epic Name is found by its type even when the name is localised,
+    /// and by its name when the catalogue carries no type.
+    #[test]
+    fn epic_name_by_type_then_by_name() {
+        let fields = vec![
+            entry("customfield_10101", "Epic Link", EPIC_LINK_TYPE, Some(10101)),
+            entry("customfield_10100", "Epic-Name", EPIC_NAME_TYPE, Some(10100)),
+        ];
+        assert_eq!(
+            pick_epic_name(&fields).expect("found").id,
+            "customfield_10100"
+        );
+
+        let untyped = vec![FieldEntry {
+            id: "customfield_10200".into(),
+            name: Some("Epic Name".into()),
+            schema: None,
+        }];
+        assert_eq!(pick_epic_name(&untyped).expect("found").clause, "cf[10200]");
+        assert!(pick_epic_name(&fields[..1]).is_none());
     }
 
     /// The Epic Link value is the epic's key as a plain string.

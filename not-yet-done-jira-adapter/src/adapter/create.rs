@@ -41,6 +41,8 @@ fn create_input_spec() -> InputSpec {
             FormFieldSpec::text("assignee", "Assignee (username)").optional(),
             FormFieldSpec::text("labels", "Labels (comma-separated)").optional(),
             FormFieldSpec::text("description", "Description").optional(),
+            FormFieldSpec::text("epic_name", "Epic Name (required by Jira for an Epic)")
+                .optional(),
         ],
     }
 }
@@ -87,6 +89,7 @@ pub(super) async fn execute_create(
         priority: opt(values, "priority").unwrap_or_default(),
         labels,
         assignee_key: opt(values, "assignee").unwrap_or_default(),
+        epic_name: opt(values, "epic_name").unwrap_or_default(),
     };
 
     let new_key = client.create_issue(&fields).await.map_err(other_err)?;

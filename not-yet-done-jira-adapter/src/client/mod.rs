@@ -140,6 +140,8 @@ pub struct JiraClient {
     story_points_override: Option<CustomField>,
     /// Epic Link custom field, resolved like `story_points`.
     epic_link: tokio::sync::OnceCell<Option<CustomField>>,
+    /// Epic Name custom field, resolved like `story_points`.
+    epic_name: tokio::sync::OnceCell<Option<CustomField>>,
     /// Set when the server rejects this client's session; read by the auth
     /// bridge, which then throws the client away and logs in again.
     rejection: http_log::AuthRejection,
@@ -247,6 +249,7 @@ impl JiraClient {
             story_points: tokio::sync::OnceCell::new(),
             story_points_override: None,
             epic_link: tokio::sync::OnceCell::new(),
+            epic_name: tokio::sync::OnceCell::new(),
             rejection: http_log::AuthRejection::new(),
             retry: RetryConfig::default(),
         })

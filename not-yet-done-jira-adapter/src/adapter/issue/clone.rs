@@ -81,6 +81,7 @@ impl JiraIssueNode {
             priority: detail.priority.clone(),
             labels,
             assignee_key,
+            epic_name: String::new(),
         };
 
         let new_key = match self.client.create_issue(&fields).await {
