@@ -38,7 +38,8 @@ mod resolver;
 mod session_store;
 
 pub use auth_plugin::{
-    PROTOCOL as PLUGIN_PROTOCOL, PluginLine, PluginSaid, PluginSession, ToPlugin,
+    PROTOCOL as PLUGIN_PROTOCOL, PluginLine, PluginSaid, PluginSession,
+    SHUTDOWN_GRACE as PLUGIN_SHUTDOWN_GRACE, ToPlugin,
 };
 pub use credential_script::{ScriptForm, ScriptFormField, ScriptRequest, ScriptRound};
 pub use orchestrator::{AuthError, AuthOrchestrator, Clock, ResolvedSession, SystemClock};
