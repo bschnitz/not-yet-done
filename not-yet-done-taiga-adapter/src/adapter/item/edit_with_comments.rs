@@ -16,7 +16,7 @@ use not_yet_done_content::*;
 use crate::client::{TaigaComment, delete_comment, edit_comment, fetch_comments};
 
 use super::TaigaItemNode;
-use super::edit_full::{build_tables, edit_full_fields};
+use super::edit_full::{edit_full_fields, load_tables};
 use super::slugs::build_user_table;
 use super::template::{self, FieldError, Parsed3b, render_3b, render_with_errors};
 
@@ -229,22 +229,8 @@ fn parse_with_comments(text: &str) -> std::result::Result<ParsedWithComments, Ve
 
 impl TaigaItemNode {
     pub(super) async fn prepare_edit_with_comments(&self) -> Result<EditorPrep> {
-        let statuses = self
-            .client
-            .ensure_statuses(self.detail.project_id, self.detail.item_type)
-            .await
-            .map_err(|e| ContentError::Other(e.into()))?;
-        let members = self
-            .client
-            .ensure_members(self.detail.project_id)
-            .await
-            .map_err(|e| ContentError::Other(e.into()))?;
-        let tags = self
-            .client
-            .ensure_tags(self.detail.project_id)
-            .await
-            .map_err(|e| ContentError::Other(e.into()))?;
-        let tables = build_tables(&statuses, &members, &tags);
+        let (tables, _, _) =
+            load_tables(&self.client, self.detail.project_id, self.detail.item_type).await?;
 
         let comments = fetch_comments(&self.client, self.detail.item_type, self.detail.id)
             .await
@@ -260,7 +246,7 @@ impl TaigaItemNode {
             .map(|s| s.to_string());
 
         let mut out = render_3b(
-            &edit_full_fields(),
+            &edit_full_fields(self.detail.item_type),
             &self.detail,
             &tables,
             None,
@@ -444,33 +430,19 @@ impl TaigaItemNode {
         ))
     }
 
-    /// Re-render a 3b-only buffer from the user's parsed header. Re-uses
-    /// the current detail + tables so that the buffer round-trips through
-    /// `parse_3b` cleanly when `execute_edit_full_inner` re-parses it.
+    /// Re-render a 3b-only buffer from the user's parsed header. The header
+    /// still holds the typed slugs, so they are copied verbatim and resolved
+    /// once, when `execute_edit_full_inner` re-parses the buffer.
     async fn header_only_buffer_from(
         &self,
         header: &Parsed3b,
         _original_text: &str,
     ) -> Result<String> {
-        let statuses = self
-            .client
-            .ensure_statuses(self.detail.project_id, self.detail.item_type)
-            .await
-            .map_err(|e| ContentError::Other(e.into()))?;
-        let members = self
-            .client
-            .ensure_members(self.detail.project_id)
-            .await
-            .map_err(|e| ContentError::Other(e.into()))?;
-        let tags = self
-            .client
-            .ensure_tags(self.detail.project_id)
-            .await
-            .map_err(|e| ContentError::Other(e.into()))?;
-        let tables = build_tables(&statuses, &members, &tags);
-        Ok(template::render_3b_from_parsed(
+        let (tables, _, _) =
+            load_tables(&self.client, self.detail.project_id, self.detail.item_type).await?;
+        Ok(template::render_3b_from_raw(
             header,
-            &edit_full_fields(),
+            &edit_full_fields(self.detail.item_type),
             &self.detail,
             &tables,
         ))

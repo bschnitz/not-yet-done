@@ -28,6 +28,7 @@ mod history;
 mod notifications;
 mod project_meta;
 pub mod query;
+mod relations;
 
 pub use actions::{
     TaigaAttachment, delete_attachment, download_attachment, edit_comment, list_attachments,
@@ -42,6 +43,9 @@ pub use notifications::{
     fetch_all_web_notifications, fetch_notifications_page, mark_notification_as_read,
 };
 pub use project_meta::{TaigaMember, TaigaStatus};
+pub use relations::{
+    NamedChoice, ProjectChoices, fetch_project_choices, item_id_by_ref, link_epic, unlink_epic,
+};
 pub use query::{
     ItemSummary, ItemType, ParsedTaigaQuery, QuerySpec, apply_sort as apply_query_sort,
     default_sort, parse_query_yaml, parse_taiga_query, run_queries, sortable_column_keys,

@@ -6,6 +6,7 @@
 //! status: ss_…
 //! assignee: uu_… (or empty)
 //! tags: tt_foo, tt_bar
+//! watchers: uu_…          (extended fields of the type, see `extra`)
 //! ---
 //! ref: 42
 //! type: task
@@ -18,11 +19,17 @@
 //! # statuses: ss_new, ss_in_progress, …
 //! # users: uu_alice, uu_bob, …
 //! # tags: tt_frontend, tt_bug, …
+//! # sprints: sp_…  (and roles/points or issue catalogues, by type)
 //! ```
+//!
+//! Header lines may come in any order; a field given twice is an error.
 
 use std::collections::{HashMap, HashSet};
 
+use crate::client::ItemType;
+
 use super::ItemDetail;
+use super::extra;
 use super::slugs::{STATUS_PREFIX, TAG_PREFIX, TaigaSlugTables, USER_PREFIX};
 
 pub(super) const EDITABLE_MARKER: &str = "---";
@@ -51,13 +58,20 @@ pub(super) struct ChangeSet {
     pub(super) body: Option<String>,
 }
 
-pub(super) fn edit_full_fields() -> Vec<String> {
-    vec![
-        "subject".into(),
-        "status".into(),
-        "assignee".into(),
-        "tags".into(),
-    ]
+/// The four fields every item type has.
+pub(super) const BASE_FIELDS: [&str; 4] = ["subject", "status", "assignee", "tags"];
+
+/// `BASE_FIELDS` as owned strings — what `convert` edits.
+pub(super) fn base_fields() -> Vec<String> {
+    BASE_FIELDS.iter().map(|s| s.to_string()).collect()
+}
+
+/// Header fields of an edit or clone buffer for `item_type`: the base
+/// fields, then the type's extended fields (see [`extra`]).
+pub(super) fn edit_full_fields(item_type: ItemType) -> Vec<String> {
+    let mut fields = base_fields();
+    fields.extend(extra::extra_fields(item_type).iter().map(|s| s.to_string()));
+    fields
 }
 
 /// Render the editable value of one field (slug-aware).
@@ -87,7 +101,7 @@ fn editable_value_with_slugs(detail: &ItemDetail, key: &str, tables: &TaigaSlugT
             .filter_map(|t| tables.tags.slug_for(t).map(String::from))
             .collect::<Vec<_>>()
             .join(", "),
-        _ => String::new(),
+        _ => extra::render_value(detail, key, tables),
     }
 }
 
@@ -105,7 +119,12 @@ fn readonly_value(detail: &ItemDetail, key: &str) -> String {
 }
 
 pub(super) fn render_cache_section(tables: &TaigaSlugTables) -> String {
-    if tables.statuses.is_empty() && tables.users.is_empty() && tables.tags.is_empty() {
+    let extra_lines = extra::completion_lines(tables);
+    if tables.statuses.is_empty()
+        && tables.users.is_empty()
+        && tables.tags.is_empty()
+        && extra_lines.is_empty()
+    {
         return String::new();
     }
     let mut out = String::new();
@@ -127,6 +146,7 @@ pub(super) fn render_cache_section(tables: &TaigaSlugTables) -> String {
         out.push_str(&tables.tags.slugs().join(", "));
         out.push('\n');
     }
+    out.push_str(&extra_lines);
     out
 }
 
@@ -188,6 +208,29 @@ pub(super) fn render_3b_from_parsed(
     )
 }
 
+/// Render a buffer from a header as the user typed it (slugs, `yes`/`no`,
+/// `role=point`), copying each value verbatim so it is read back exactly as
+/// written. [`render_3b_from_parsed`] expects values that were resolved first.
+pub(super) fn render_3b_from_raw(
+    parsed: &Parsed3b,
+    editable_fields: &[String],
+    detail: &ItemDetail,
+    tables: &TaigaSlugTables,
+) -> String {
+    let overrides: HashMap<String, String> = editable_fields
+        .iter()
+        .filter_map(|key| parsed.editable.get(key).map(|v| (key.clone(), v.clone())))
+        .collect();
+    render_3b(
+        editable_fields,
+        detail,
+        tables,
+        Some(&overrides),
+        Some(&parsed.body),
+        true,
+    )
+}
+
 /// Reverse of `editable_value_with_slugs` — for re-rendering already-resolved
 /// values back into slug form.
 fn resolved_to_slug(key: &str, resolved: &str, tables: &TaigaSlugTables) -> String {
@@ -221,7 +264,8 @@ fn resolved_to_slug(key: &str, resolved: &str, tables: &TaigaSlugTables) -> Stri
             })
             .collect::<Vec<_>>()
             .join(", "),
-        _ => resolved.to_string(),
+        "subject" => resolved.to_string(),
+        _ => extra::canonical_to_slug(key, resolved, tables),
     }
 }
 
@@ -299,6 +343,12 @@ pub(super) fn parse_3b(text: &str) -> std::result::Result<Parsed3b, Vec<FieldErr
                         continue;
                     }
                     let value = value.split('#').next().unwrap_or("").trim().to_string();
+                    if editable.contains_key(&key) {
+                        errors.push(FieldError {
+                            message: format!("line {lineno}: duplicate field `{key}`"),
+                        });
+                        continue;
+                    }
                     editable.insert(key, value);
                 } else {
                     errors.push(FieldError {
@@ -470,6 +520,19 @@ pub(super) fn resolve_slugs_inplace(
         originals.dedup();
         parsed.editable.insert("tags".into(), originals.join(","));
     }
+
+    // Extended fields (watchers, sprint, points, …) — unknown keys were
+    // already reported by `validate_3b`.
+    let extended: Vec<(String, String)> = parsed
+        .editable
+        .iter()
+        .filter(|(k, _)| !BASE_FIELDS.contains(&k.as_str()))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    for (key, raw) in extended {
+        let canonical = extra::resolve_value(&key, &raw, tables, errors);
+        parsed.editable.insert(key, canonical);
+    }
 }
 
 /// Rewrite `@uu_slug` user mentions in free text (comment and description
@@ -542,7 +605,11 @@ pub(super) fn render_with_errors(original_text: &str, errors: &[FieldError]) -> 
 /// Diff parsed editable against current detail. `assignee` is compared by
 /// canonical username; `tags` compares as sorted set; everything else by
 /// equality on the resolved value.
-pub(super) fn diff_against_current(parsed: &Parsed3b, detail: &ItemDetail) -> ChangeSet {
+pub(super) fn diff_against_current(
+    parsed: &Parsed3b,
+    detail: &ItemDetail,
+    tables: &TaigaSlugTables,
+) -> ChangeSet {
     let mut metadata_changes = Vec::new();
     for (key, new_value) in &parsed.editable {
         let unchanged = match key.as_str() {
@@ -576,7 +643,7 @@ pub(super) fn diff_against_current(parsed: &Parsed3b, detail: &ItemDetail) -> Ch
                 new_list.dedup();
                 current == new_list
             }
-            _ => true,
+            _ => extra::current_canonical(detail, key, tables) == *new_value,
         };
         if !unchanged {
             metadata_changes.push((key.clone(), new_value.clone()));
@@ -643,4 +710,30 @@ mod tests {
             "mail@uu_ada_lovelace.example"
         );
     }
+
+    #[test]
+    fn duplicate_header_field_is_an_error() {
+        let errs = parse_3b("subject: A\nstatus: ss_new\nsubject: B\n---\n===\n\nbody\n")
+            .unwrap_err();
+        assert_eq!(errs.len(), 1);
+        assert!(errs[0].message.contains("duplicate field `subject`"));
+    }
+
+    #[test]
+    fn header_order_is_free() {
+        let p = parse_3b("tags: \nwatchers: \nsubject: A\n---\n===\n\nbody\n").unwrap();
+        assert_eq!(p.editable.get("subject").map(String::as_str), Some("A"));
+        assert!(validate_3b(&p, &edit_full_fields(ItemType::Issue)).is_empty());
+    }
+
+    #[test]
+    fn fields_follow_the_item_type() {
+        let task = edit_full_fields(ItemType::Task);
+        assert!(task.contains(&"user_story".to_string()));
+        assert!(!task.contains(&"points".to_string()));
+        let story = edit_full_fields(ItemType::UserStory);
+        assert!(story.contains(&"epics".to_string()));
+        assert_eq!(&story[..4], &base_fields()[..]);
+    }
+
 }

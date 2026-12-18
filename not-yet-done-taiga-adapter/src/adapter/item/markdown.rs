@@ -204,6 +204,7 @@ mod tests {
             version: 3,
             parent_user_story_id: None,
             parent_user_story_subject: None,
+            extra: Default::default(),
         }
     }
 

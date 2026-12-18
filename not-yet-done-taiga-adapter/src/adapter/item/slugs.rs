@@ -18,6 +18,8 @@ pub(super) struct TaigaSlugTables {
     pub(super) statuses: SlugTable,
     pub(super) users: SlugTable,
     pub(super) tags: SlugTable,
+    /// Sprints, roles/points, issue catalogues — empty where unused.
+    pub(super) choices: super::extra::ChoiceTables,
 }
 
 pub(super) fn build_status_table(statuses: &[TaigaStatus]) -> SlugTable {

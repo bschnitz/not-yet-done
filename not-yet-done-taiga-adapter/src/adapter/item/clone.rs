@@ -1,35 +1,31 @@
 //! `clone` action — create a new item pre-filled from another item's
 //! fields. The editor opens with the source's subject/description/tags
-//! carried over; assignee starts empty; the item type and (for tasks)
-//! the parent user story are read-only so the create call hits the
-//! right endpoint with the right parent.
+//! (and, for tasks, the parent user story) carried over; every other header
+//! field starts empty. An empty field keeps Taiga's default for a new item
+//! (status: the project's default status). The item type is read-only so
+//! the create call hits the right endpoint.
 //!
-//! Status is intentionally omitted from the payload — Taiga assigns the
-//! project's default for the type, mirroring how a user-initiated
-//! "create new" would behave in the web UI.
+//! The header takes the same fields as `edit_full`, in any order; see
+//! `template::edit_full_fields` and `extra`.
 
 use not_yet_done_content::*;
 
-use crate::client::{CreateFields, CreatedItem, ItemType, TaigaClient, create_item};
+use crate::client::{CreateFields, CreatedItem, ItemType, create_item};
 
 use super::TaigaItemNode;
-use super::edit_full::build_tables;
+use super::edit_full::load_tables;
+use super::extra::{self, WireCtx};
 use super::node_type_for;
 use super::slugs::TaigaSlugTables;
 use super::template::{
-    self, BODY_MARKER, CACHE_MARKER, EDITABLE_MARKER, FieldError, Parsed3b, render_with_errors,
-    resolve_slugs_inplace, validate_3b,
+    self, BODY_MARKER, EDITABLE_MARKER, FieldError, Parsed3b, edit_full_fields,
+    render_with_errors, resolve_slugs_inplace, validate_3b,
 };
-
-fn clone_fields() -> Vec<String> {
-    vec!["subject".into(), "assignee".into(), "tags".into()]
-}
 
 impl TaigaItemNode {
     pub(super) async fn prepare_clone(&self) -> Result<EditorPrep> {
-        let (statuses, members, tags) =
-            fetch_project_meta(&self.client, self.detail.project_id, self.detail.item_type).await?;
-        let tables = build_tables(&statuses, &members, &tags);
+        let (tables, _, _) =
+            load_tables(&self.client, self.detail.project_id, self.detail.item_type).await?;
         let template = render_clone_template(&self.detail, &tables);
         Ok(EditorPrep {
             cursor_line: None,
@@ -43,27 +39,28 @@ impl TaigaItemNode {
     }
 
     pub(super) async fn execute_clone(&mut self, text: &str) -> Result<ActionOutcome> {
-        let editable_fields = clone_fields();
-        let (statuses, members, tags) =
-            fetch_project_meta(&self.client, self.detail.project_id, self.detail.item_type).await?;
-        let tables = build_tables(&statuses, &members, &tags);
+        let item_type = self.detail.item_type;
+        let editable_fields = edit_full_fields(item_type);
+        let (tables, statuses, members) =
+            load_tables(&self.client, self.detail.project_id, item_type).await?;
 
         let mut parsed = match template::parse_3b(text) {
             Ok(p) => p,
-            Err(errs) => {
-                return Ok(ActionOutcome::Reopen {
-                    content: render_with_errors(text, &errs),
-                    new_version: None,
-                });
-            }
+            Err(errs) => return Ok(reopen(text, &errs)),
         };
         let mut errors = validate_3b(&parsed, &editable_fields);
+        // An empty field means "Taiga's default", so it is not sent at all.
+        // Only an empty `user_story` says something: no parent story.
+        let detach_story = parsed
+            .editable
+            .get("user_story")
+            .is_some_and(|v| v.trim().is_empty());
+        parsed
+            .editable
+            .retain(|k, v| k == "subject" || !v.trim().is_empty());
         resolve_slugs_inplace(&mut parsed, &tables, &mut errors);
         if !errors.is_empty() {
-            return Ok(ActionOutcome::Reopen {
-                content: render_with_errors(text, &errors),
-                new_version: None,
-            });
+            return Ok(reopen(text, &errors));
         }
 
         let (subject, assignee_usernames, tag_list) = extract_clone_inputs(&parsed);
@@ -76,35 +73,56 @@ impl TaigaItemNode {
         }
         let assigned_to = assigned_users.first().copied();
 
-        let user_story_id = if matches!(self.detail.item_type, ItemType::Task) {
+        // The source's parent story, unless the buffer names one or none.
+        let user_story_id = if matches!(item_type, ItemType::Task)
+            && !detach_story
+            && !parsed.editable.contains_key("user_story")
+        {
             self.detail.parent_user_story_id
         } else {
             None
         };
 
+        let extended: Vec<(String, String)> = parsed
+            .editable
+            .iter()
+            .filter(|(k, _)| !matches!(k.as_str(), "subject" | "assignee" | "tags"))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let ctx = WireCtx {
+            client: &self.client,
+            project_id: self.detail.project_id,
+            members: &members,
+            statuses: &statuses,
+            current: None,
+        };
+        let plan = match extra::to_wire(&ctx, &extended).await {
+            Ok(plan) => plan,
+            Err(errs) => return Ok(reopen(text, &errs)),
+        };
+
         let fields = CreateFields {
             project_id: self.detail.project_id,
             subject,
-            description: parsed.body.trim().to_string(),
+            // `@uu_slug` mentions become real Taiga mentions, as in `edit_full`.
+            description: template::resolve_user_mentions(parsed.body.trim(), &tables.users),
             tags: tag_list,
             user_story_id,
             assigned_to,
             assigned_users,
+            extra: plan.body,
         };
 
         let CreatedItem {
             id: new_id,
             r#ref: new_ref,
-        } = match create_item(&self.client, self.detail.item_type, fields).await {
+        } = match create_item(&self.client, item_type, fields).await {
             Ok(created) => created,
             Err(e) => {
                 let banner = FieldError {
                     message: format!("create failed: {e}"),
                 };
-                return Ok(ActionOutcome::Reopen {
-                    content: render_with_errors(text, &[banner]),
-                    new_version: None,
-                });
+                return Ok(reopen(text, &[banner]));
             }
         };
 
@@ -112,18 +130,29 @@ impl TaigaItemNode {
             Some(slug) if !slug.is_empty() => format!("{slug}#{new_ref}"),
             _ => format!("#{new_ref}"),
         };
+        let mut message = format!("Created {} {display_ref}", item_type.as_str());
+        // The item exists now; a failed epic link must not hide that.
+        if let Some(wanted) = &plan.epic_ids {
+            if let Err(e) = extra::apply_epics(&self.client, new_id, &[], wanted).await {
+                message.push_str(&format!(" (epic links failed: {e})"));
+            }
+        }
         // `clone` is an `edit`-shaped action (it runs on the source item and
         // opens a pre-filled editor), yet it *creates* a sibling. Report that
         // as `Navigate` so the TUI reloads the list and the new item shows up
         // immediately — `Done` would only patch the source row.
         Ok(ActionOutcome::Navigate {
-            node_id: format!("{}:{}", self.detail.item_type.as_str(), new_id),
-            node_type: node_type_for(self.detail.item_type).clone(),
-            message: Some(format!(
-                "Created {} {display_ref}",
-                self.detail.item_type.as_str(),
-            )),
+            node_id: format!("{}:{}", item_type.as_str(), new_id),
+            node_type: node_type_for(item_type).clone(),
+            message: Some(message),
         })
+    }
+}
+
+fn reopen(text: &str, errors: &[FieldError]) -> ActionOutcome {
+    ActionOutcome::Reopen {
+        content: render_with_errors(text, errors),
+        new_version: None,
     }
 }
 
@@ -131,36 +160,26 @@ impl TaigaItemNode {
 /// `validate_3b` has already guaranteed `subject` is present + non-empty.
 fn extract_clone_inputs(parsed: &Parsed3b) -> (String, Vec<String>, Vec<String>) {
     let subject = parsed.editable.get("subject").cloned().unwrap_or_default();
-    let assignees: Vec<String> = parsed
-        .editable
-        .get("assignee")
-        .map(|raw| {
-            raw.split(',')
-                .map(|s| s.trim())
-                .filter(|s| !s.is_empty())
-                .map(|s| s.to_string())
-                .collect()
-        })
-        .unwrap_or_default();
-    let tags = parsed
-        .editable
-        .get("tags")
-        .map(|raw| {
-            raw.split(',')
-                .map(|s| s.trim())
-                .filter(|s| !s.is_empty())
-                .map(|s| s.to_string())
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    (subject, assignees, tags)
+    let list = |key: &str| -> Vec<String> {
+        parsed
+            .editable
+            .get(key)
+            .map(|raw| {
+                raw.split(',')
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    (subject, list("assignee"), list("tags"))
 }
 
-/// Build the clone-template buffer. Editable section starts with the
-/// source's subject, blank assignee, and the source's tag slugs. The
-/// read-only section advertises `type` (and `user_story` for tasks).
-/// The completions block lists users + tags (no statuses — clone
-/// always uses the project's default status).
+/// Build the clone-template buffer: every header field of the type, filled
+/// with the source's subject, tags and (tasks) parent story, the rest
+/// empty. The read-only section advertises `type`; the completions list
+/// every slug the header takes.
 fn render_clone_template(detail: &super::ItemDetail, tables: &TaigaSlugTables) -> String {
     let mut out = String::new();
     let display_ref = match &detail.project_slug {
@@ -168,85 +187,34 @@ fn render_clone_template(detail: &super::ItemDetail, tables: &TaigaSlugTables) -
         _ => format!("#{}", detail.r#ref),
     };
     out.push_str(&format!(
-        "# Clone of {display_ref} — edit subject/assignee/tags below and save to create a new {}\n",
+        "# Clone of {display_ref} — save to create a new {}; empty fields keep Taiga's defaults\n",
         detail.item_type.as_str(),
     ));
 
-    out.push_str(&format!("subject: {}\n", detail.subject));
-    out.push_str("assignee: \n");
-    let tag_slugs: Vec<String> = detail
-        .tags
-        .iter()
-        .filter_map(|t| tables.tags.slug_for(t).map(String::from))
-        .collect();
-    out.push_str(&format!("tags: {}\n", tag_slugs.join(", ")));
+    for key in edit_full_fields(detail.item_type) {
+        let value = match key.as_str() {
+            "subject" => detail.subject.clone(),
+            "tags" => detail
+                .tags
+                .iter()
+                .filter_map(|t| tables.tags.slug_for(t).map(String::from))
+                .collect::<Vec<_>>()
+                .join(", "),
+            "user_story" => extra::render_value(detail, "user_story", tables),
+            _ => String::new(),
+        };
+        out.push_str(&format!("{key}: {value}\n"));
+    }
 
     out.push_str(EDITABLE_MARKER);
     out.push('\n');
-
     out.push_str(&format!("type: {}\n", detail.item_type.as_str()));
-    if matches!(detail.item_type, ItemType::Task) {
-        if let Some(us_id) = detail.parent_user_story_id {
-            let subject = detail.parent_user_story_subject.as_deref().unwrap_or("");
-            if subject.is_empty() {
-                out.push_str(&format!("user_story: #{us_id}\n"));
-            } else {
-                out.push_str(&format!("user_story: #{us_id} — {subject}\n"));
-            }
-        }
-    }
 
     out.push_str(BODY_MARKER);
     out.push_str("\n\n");
     out.push_str(&detail.description);
 
-    out.push_str(&render_clone_cache_section(tables));
+    out.push_str(&template::render_cache_section(tables));
     out
 }
 
-fn render_clone_cache_section(tables: &TaigaSlugTables) -> String {
-    if tables.users.is_empty() && tables.tags.is_empty() {
-        return String::new();
-    }
-    let mut out = String::new();
-    out.push('\n');
-    out.push_str(CACHE_MARKER);
-    out.push('\n');
-    if !tables.users.is_empty() {
-        out.push_str("# users: ");
-        out.push_str(&tables.users.slugs().join(", "));
-        out.push('\n');
-    }
-    if !tables.tags.is_empty() {
-        out.push_str("# tags: ");
-        out.push_str(&tables.tags.slugs().join(", "));
-        out.push('\n');
-    }
-    out
-}
-
-/// Mirror of `edit_full::fetch_project_meta` — kept private to keep the
-/// clone module self-contained. Returns statuses/members/tags lists.
-async fn fetch_project_meta(
-    client: &TaigaClient,
-    project_id: u64,
-    item_type: ItemType,
-) -> Result<(
-    Vec<crate::client::TaigaStatus>,
-    Vec<crate::client::TaigaMember>,
-    Vec<String>,
-)> {
-    let statuses = client
-        .ensure_statuses(project_id, item_type)
-        .await
-        .map_err(|e| ContentError::Other(e.into()))?;
-    let members = client
-        .ensure_members(project_id)
-        .await
-        .map_err(|e| ContentError::Other(e.into()))?;
-    let tags = client
-        .ensure_tags(project_id)
-        .await
-        .map_err(|e| ContentError::Other(e.into()))?;
-    Ok((statuses, members, tags))
-}

@@ -32,7 +32,8 @@ use crate::client::{
 };
 
 use super::TaigaItemNode;
-use super::edit_full::{build_tables, edit_full_fields};
+use super::edit_full::build_tables;
+use super::template::base_fields;
 use super::node_type_for;
 use super::slugs::TaigaSlugTables;
 use super::template::{
@@ -186,7 +187,7 @@ impl TaigaItemNode {
         target: ItemType,
         text: &str,
     ) -> Result<ActionOutcome> {
-        let editable_fields = edit_full_fields();
+        let editable_fields = base_fields();
         let (statuses, members, tags) =
             fetch_project_meta(&self.client, self.detail.project_id, target).await?;
         let tables = build_tables(&statuses, &members, &tags);
@@ -242,6 +243,7 @@ impl TaigaItemNode {
             user_story_id: None,
             assigned_to,
             assigned_users: assigned_users.clone(),
+            extra: Default::default(),
         };
         let new_id = match create_item(&self.client, target, create_fields).await {
             Ok(created) => created.id,
@@ -713,6 +715,7 @@ mod tests {
             version: 1,
             parent_user_story_id: None,
             parent_user_story_subject: None,
+            extra: Default::default(),
         }
     }
 
@@ -848,7 +851,7 @@ mod tests {
         assert_eq!(parsed.editable.get("assignee").unwrap(), "uu_grace_hopper");
 
         // Slugs resolve against the target tables.
-        let mut errs = validate_3b(&parsed, &edit_full_fields());
+        let mut errs = validate_3b(&parsed, &base_fields());
         resolve_slugs_inplace(&mut parsed, &tables, &mut errs);
         assert!(errs.is_empty(), "unexpected errors: {errs:?}");
         assert_eq!(parsed.editable.get("status").unwrap(), "New");

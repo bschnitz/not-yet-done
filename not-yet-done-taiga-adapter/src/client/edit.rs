@@ -32,6 +32,9 @@ pub struct EditFields {
     /// `Some(vec)` sets the tag list (empty vec clears); `None` skips the
     /// field entirely.
     pub tags: Option<Vec<String>>,
+    /// Further body fields in wire form (`watchers`, `milestone`, `points`,
+    /// `is_blocked`, …), inserted as given.
+    pub extra: Map<String, Value>,
 }
 
 impl EditFields {
@@ -42,6 +45,7 @@ impl EditFields {
             && self.assigned_to.is_none()
             && self.assigned_users.is_none()
             && self.tags.is_none()
+            && self.extra.is_empty()
     }
 }
 
@@ -100,6 +104,9 @@ pub async fn patch_item(
         // Empty array is a legitimate "clear all tags" payload.
         let arr: Vec<Value> = tags.iter().map(|name| json!([name, Value::Null])).collect();
         body.insert("tags".into(), Value::Array(arr));
+    }
+    for (key, value) in &patch.fields.extra {
+        body.insert(key.clone(), value.clone());
     }
     if let Some(c) = patch.comment {
         body.insert("comment".into(), json!(c));

@@ -22,6 +22,9 @@ pub struct CreateFields {
     pub assigned_to: Option<u64>,
     /// Full multi-assignee list. Empty Vec → no assignees.
     pub assigned_users: Vec<u64>,
+    /// Further body fields in wire form (`status`, `watchers`, `milestone`,
+    /// `points`, …), inserted as given.
+    pub extra: Map<String, Value>,
 }
 
 #[derive(Debug)]
@@ -64,6 +67,10 @@ pub async fn create_item(
         if let Some(us) = fields.user_story_id {
             body.insert("user_story".into(), json!(us));
         }
+    }
+
+    for (key, value) in fields.extra {
+        body.insert(key, value);
     }
 
     let headers = client.auth_headers()?;

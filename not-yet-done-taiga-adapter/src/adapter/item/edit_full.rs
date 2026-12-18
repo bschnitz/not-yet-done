@@ -6,18 +6,19 @@ use not_yet_done_content::*;
 
 use crate::client::{
     EditFields, ItemPatch, ItemType, PatchOutcome, TaigaClient, TaigaMember, TaigaStatus,
-    patch_item,
+    fetch_project_choices, patch_item,
 };
 
 use super::TaigaItemNode;
+use super::extra::{self, ChoiceTables, WireCtx};
 use super::slugs::{TaigaSlugTables, build_status_table, build_tag_table, build_user_table};
 use super::template::{
     self, FieldError, Parsed3b, edit_full_fields as fields_list, render_3b, render_with_errors,
     resolve_slugs_inplace, validate_3b,
 };
 
-pub(super) fn edit_full_fields() -> Vec<String> {
-    fields_list()
+pub(super) fn edit_full_fields(item_type: ItemType) -> Vec<String> {
+    fields_list(item_type)
 }
 
 /// Pull statuses + members + tags from the project_meta cache (lazily
@@ -52,15 +53,38 @@ pub(super) fn build_tables(
         statuses: build_status_table(statuses),
         users: build_user_table(members),
         tags: build_tag_table(tags),
+        choices: ChoiceTables::empty(),
     }
+}
+
+/// Everything an editor buffer of this item type needs: statuses, members,
+/// tags and the project catalogues of the extended fields.
+pub(super) async fn load_tables(
+    client: &TaigaClient,
+    project_id: u64,
+    item_type: ItemType,
+) -> Result<(TaigaSlugTables, Vec<TaigaStatus>, Vec<TaigaMember>)> {
+    let (statuses, members, tags) = fetch_project_meta(client, project_id, item_type).await?;
+    let choices = fetch_project_choices(client, project_id)
+        .await
+        .map_err(|e| ContentError::Other(e.into()))?;
+    let mut tables = build_tables(&statuses, &members, &tags);
+    tables.choices = ChoiceTables::build(choices, item_type);
+    Ok((tables, statuses, members))
 }
 
 impl TaigaItemNode {
     pub(super) async fn prepare_edit_full(&self) -> Result<EditorPrep> {
-        let (statuses, members, tags) =
-            fetch_project_meta(&self.client, self.detail.project_id, self.detail.item_type).await?;
-        let tables = build_tables(&statuses, &members, &tags);
-        let template = render_3b(&edit_full_fields(), &self.detail, &tables, None, None, true);
+        let (tables, _, _) =
+            load_tables(&self.client, self.detail.project_id, self.detail.item_type).await?;
+        let template = render_3b(
+            &edit_full_fields(self.detail.item_type),
+            &self.detail,
+            &tables,
+            None,
+            None,
+            true,
+        );
         Ok(EditorPrep {
             cursor_line: None,
             template,
@@ -92,10 +116,9 @@ impl TaigaItemNode {
         version: &str,
         comments_to_add: Option<&[String]>,
     ) -> Result<ActionOutcome> {
-        let editable_fields = edit_full_fields();
-        let (statuses, members, tags) =
-            fetch_project_meta(&self.client, self.detail.project_id, self.detail.item_type).await?;
-        let tables = build_tables(&statuses, &members, &tags);
+        let editable_fields = edit_full_fields(self.detail.item_type);
+        let (tables, statuses, members) =
+            load_tables(&self.client, self.detail.project_id, self.detail.item_type).await?;
 
         // Parse → validate → resolve slugs.
         let mut parsed = match template::parse_3b(text) {
@@ -108,6 +131,7 @@ impl TaigaItemNode {
             }
         };
         let mut errors = validate_3b(&parsed, &editable_fields);
+        extra::validate_edit(&parsed.editable, &mut errors);
         resolve_slugs_inplace(&mut parsed, &tables, &mut errors);
         if !errors.is_empty() {
             let restored = restore_blanked_subject(&parsed, original_text, &editable_fields);
@@ -119,7 +143,7 @@ impl TaigaItemNode {
         }
 
         // Diff.
-        let changes = template::diff_against_current(&parsed, &self.detail);
+        let changes = template::diff_against_current(&parsed, &self.detail, &tables);
         let has_field_changes = !changes.metadata_changes.is_empty() || changes.body.is_some();
         let has_comments = comments_to_add.map(|a| !a.is_empty()).unwrap_or(false);
 
@@ -129,6 +153,7 @@ impl TaigaItemNode {
 
         // Map metadata changes → EditFields wire form.
         let mut fields = EditFields::default();
+        let mut extended: Vec<(String, String)> = Vec::new();
         for (key, value) in &changes.metadata_changes {
             match key.as_str() {
                 "subject" => fields.subject = Some(value.clone()),
@@ -171,13 +196,26 @@ impl TaigaItemNode {
                         .collect();
                     fields.tags = Some(list);
                 }
-                other => {
-                    return Err(ContentError::NotSupported(format!(
-                        "unknown editable field `{other}`"
-                    )));
-                }
+                other => extended.push((other.to_string(), value.clone())),
             }
         }
+        let ctx = WireCtx {
+            client: &self.client,
+            project_id: self.detail.project_id,
+            members: &members,
+            statuses: &statuses,
+            current: Some(&self.detail.extra),
+        };
+        let plan = match extra::to_wire(&ctx, &extended).await {
+            Ok(plan) => plan,
+            Err(errs) => {
+                return Ok(ActionOutcome::Reopen {
+                    content: render_with_errors(text, &errs),
+                    new_version: None,
+                });
+            }
+        };
+        fields.extra = plan.body;
         if let Some(body) = &changes.body {
             // Resolve `@uu_slug` mentions in the description to `@username`
             // so Taiga turns them into real mentions (same slug system as the
@@ -203,12 +241,18 @@ impl TaigaItemNode {
             fields: &fields,
             comment: first_comment,
         };
-        let mut current_version = match patch_item(&self.client, patch).await {
-            Ok(PatchOutcome::Updated { new_version }) => new_version,
-            Ok(PatchOutcome::VersionConflict { server_message }) => {
-                return self.reopen_with_fresh_state(&parsed, &server_message).await;
+        // Only epic links changed: they live on the epic, the story itself
+        // needs no PATCH.
+        let mut current_version = if fields.is_empty() && first_comment.is_none() {
+            starting_version
+        } else {
+            match patch_item(&self.client, patch).await {
+                Ok(PatchOutcome::Updated { new_version }) => new_version,
+                Ok(PatchOutcome::VersionConflict { server_message }) => {
+                    return self.reopen_with_fresh_state(&parsed, &server_message).await;
+                }
+                Err(e) => return Err(ContentError::Other(e.into())),
             }
-            Err(e) => return Err(ContentError::Other(e.into())),
         };
 
         // Remaining comment-adds: each is its own PATCH (each consumes a version).
@@ -230,6 +274,13 @@ impl TaigaItemNode {
                     ));
                 }
             }
+        }
+
+        if let Some(wanted) = &plan.epic_ids {
+            let current: Vec<u64> = self.detail.extra.epics.iter().map(|e| e.id).collect();
+            extra::apply_epics(&self.client, self.detail.id, &current, wanted)
+                .await
+                .map_err(|e| ContentError::Other(format!("epic links: {e}").into()))?;
         }
 
         // Refresh self.detail so subsequent reads/preview reflect the new state.
@@ -261,11 +312,13 @@ impl TaigaItemNode {
     ) -> Result<ActionOutcome> {
         let fresh =
             super::fetch_detail(&self.client, self.detail.item_type, self.detail.id).await?;
-        let (statuses, members, tags) =
-            fetch_project_meta(&self.client, fresh.project_id, fresh.item_type).await?;
-        let tables = build_tables(&statuses, &members, &tags);
-        let buf =
-            template::render_3b_from_parsed(user_parsed, &edit_full_fields(), &fresh, &tables);
+        let (tables, _, _) = load_tables(&self.client, fresh.project_id, fresh.item_type).await?;
+        let buf = template::render_3b_from_parsed(
+            user_parsed,
+            &edit_full_fields(fresh.item_type),
+            &fresh,
+            &tables,
+        );
         let banner_err = FieldError {
             message: format!("upstream changed (version conflict): {server_message}"),
         };

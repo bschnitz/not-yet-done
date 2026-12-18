@@ -7369,6 +7369,50 @@ request, and an unchanged header sends no PATCH, so the run touches nothing.
       as a project admin it is deleted, otherwise the server's 403 appears in
       the message.
 
+## Taiga: every header field in `clone`, `e`/`edit_full` and `e e`
+
+The editable header of the Taiga buffer lists every field the item type has,
+in `clone` as well as in both edit buffers: `status`, `assignee`, `tags`,
+`watchers`, `blocked`, `blocked_note`, plus per type `sprint`, `points`,
+`epics`, `due_date`, `client_requirement`, `team_requirement` (user story),
+`user_story`, `iocaine` (task), `issue_type`, `priority`, `severity` (issue).
+Lines may come in any order; a key given twice is an error. The completions
+at the end of the buffer list the allowed sprints, roles, points, issue types,
+priorities and severities.
+
+Checked headless on a throwaway story that was deleted afterwards: `EDITOR`
+points at a script that copies the buffer and exits non-zero, the edited
+buffer goes back with `adapter taiga <type>:<id> clone -m …` or
+`… edit_with_comments -m …`.
+
+- [x] `clone` of a story: the header lists every story field, subject and tags
+      from the source, the rest empty; the header comment says that empty
+      fields keep Taiga's defaults.
+- [x] `clone` with the lines shuffled and `status`, `assignee`, `watchers`,
+      `points: rr_ux=3, rr_back=5`, `due_date`, `blocked: yes`,
+      `blocked_note`, `team_requirement: yes` set → the new story carries all
+      of them, `@uu_<user>` in the description became `@<username>`.
+- [x] `clone` with invalid values (unknown status, user, sprint or point,
+      `due_date: 31.03.2026`, `blocked: maybe`) → the buffer comes back with
+      one error per field, nothing is created.
+- [x] `e e`, header lines in reverse order, several fields changed at once
+      (`points`, `client_requirement`, `team_requirement`, `due_date`,
+      `watchers`) → every change lands, the other fields keep their values.
+- [x] `e`/`edit_full` on an unchanged buffer → `no changes`.
+- [ ] `due_date:` emptied, `blocked: no` → date removed, block lifted.
+- [ ] Two `status:` lines → `line N: duplicate field `status``, nothing sent.
+- [ ] Story: `epics: <ref>` added and later removed → the story is linked to
+      the epic and unlinked again; the buffer shows `<ref>  # <subject>`.
+- [ ] Task: `user_story: <ref>` moves the task, an empty `user_story:` in
+      `clone` creates it without a parent story.
+- [ ] Issue: `issue_type`, `priority`, `severity` change; emptying one of them
+      in an edit is refused (`issue_type must not be empty`).
+- [ ] Project with sprints: `sprint: sp_<name>` sets the sprint, empty removes
+      it.
+- [x] Removing yourself from `watchers` does not stick: Taiga keeps the
+      saving user (who was also mentioned in the description) as watcher.
+      Another watcher written into the line is added.
+
 ## A credential slot that may ask (`type: script`)
 
 A provider slot that has no `auth:` block behind it — a calendar connection's

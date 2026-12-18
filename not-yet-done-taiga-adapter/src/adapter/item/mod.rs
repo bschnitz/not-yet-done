@@ -18,6 +18,7 @@ mod clone;
 mod convert;
 mod edit_full;
 mod edit_with_comments;
+mod extra;
 mod markdown;
 mod slugs;
 mod template;
@@ -51,6 +52,8 @@ pub(super) struct ItemDetail {
     /// Display label for the parent user story (subject from
     /// `user_story_extra_info`). May be empty even when the id is set.
     pub(super) parent_user_story_subject: Option<String>,
+    /// Watchers, sprint, points, epics, flags … — see [`extra`].
+    pub(super) extra: extra::ExtraDetail,
 }
 
 /// Actions available on an item. `item_type` gates the type-specific
@@ -266,6 +269,11 @@ pub(super) async fn fetch_detail(
         .map(|s| s.to_string())
         .filter(|s| !s.is_empty());
 
+    let mut extra = extra::ExtraDetail::from_raw(&raw, item_type);
+    extra.watcher_usernames = resolve_detail_assignees(client, project_id, &extra.watcher_ids)
+        .await
+        .1;
+
     Ok(ItemDetail {
         item_type,
         id,
@@ -286,6 +294,7 @@ pub(super) async fn fetch_detail(
         version: u("version"),
         parent_user_story_id,
         parent_user_story_subject,
+        extra,
     })
 }
 
@@ -832,6 +841,7 @@ mod row_summary_tests {
             version: 4,
             parent_user_story_id: None,
             parent_user_story_subject: None,
+            extra: Default::default(),
         }
     }
 
